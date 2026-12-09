@@ -57,10 +57,11 @@ def version_sort_key(version):
 # A parsed version is a list whose items are ints (numbers),
 # strs (qualifiers, already lowercased and de-aliased) or nested lists (the part after a
 # "-" or a digit/letter transition).
-_QUALIFIERS = ("alpha", "beta", "milestone", "rc", "snapshot", "", "sp")
+_QUALIFIER_ORDER = ("alpha", "beta", "milestone", "rc", "snapshot", "", "sp")
 _QUALIFIER_ALIASES = {"ga": "", "final": "", "release": "", "cr": "rc"}
 _SHORT_QUALIFIERS = {"a": "alpha", "b": "beta", "m": "milestone"}
-_RELEASE_QUALIFIER = str(_QUALIFIERS.index(""))
+# Rank of "no qualifier" (a release): lower ranks are older, higher ranks newer.
+_RELEASE_RANK = str(_QUALIFIER_ORDER.index(""))
 
 
 def _qualifier(value, followed_by_digit):
@@ -70,18 +71,19 @@ def _qualifier(value, followed_by_digit):
     return _QUALIFIER_ALIASES.get(value, value)
 
 
-def _comparable_qualifier(qualifier):
-    """Known qualifiers in their order, then unknown ones in lexical order."""
-    if qualifier in _QUALIFIERS:
-        return str(_QUALIFIERS.index(qualifier))
-    return f"{len(_QUALIFIERS)}-{qualifier}"
+def _qualifier_rank(qualifier):
+    """Return a string rank: known qualifiers in their order, then unknown ones in
+    lexical order. Ranks compare as strings, as in ComparableVersion."""
+    if qualifier in _QUALIFIER_ORDER:
+        return str(_QUALIFIER_ORDER.index(qualifier))
+    return f"{len(_QUALIFIER_ORDER)}-{qualifier}"
 
 
 def _is_null(item):
     if isinstance(item, list):
         return not item
     if isinstance(item, str):
-        return _comparable_qualifier(item) == _RELEASE_QUALIFIER
+        return _qualifier_rank(item) == _RELEASE_RANK
     return item == 0
 
 
@@ -99,9 +101,9 @@ def _compare_items(left, right):
         return 1  # 1.1 > 1-sp, 1.1 > 1-1
     if isinstance(left, str):
         if right is None:
-            return _sign(_comparable_qualifier(left), _RELEASE_QUALIFIER)  # 1-rc < 1 < 1-sp
+            return _sign(_qualifier_rank(left), _RELEASE_RANK)  # 1-rc < 1 < 1-sp
         if isinstance(right, str):
-            return _sign(_comparable_qualifier(left), _comparable_qualifier(right))
+            return _sign(_qualifier_rank(left), _qualifier_rank(right))
         return -1  # 1.any < 1.1, 1.any < 1-1
     if right is None:
         for item in left:
