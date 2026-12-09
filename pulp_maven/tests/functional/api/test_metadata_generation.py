@@ -71,6 +71,51 @@ def test_metadata_generated_on_artifact_add(
 
 
 @pytest.mark.parallel
+def test_metadata_versions_ordered_numerically(
+    maven_repo_factory,
+    maven_distribution_factory,
+    maven_artifact_api_client,
+    maven_repo_api_client,
+    random_artifact_factory,
+    monitor_task,
+    distribution_base_url,
+):
+    """maven-metadata.xml orders versions numerically, not lexicographically.
+
+    A lexicographic sort puts 1.10.0 before 1.9.0, so <latest> and <release> would
+    point to 1.9.0 although 1.10.0 is the newest version.
+    """
+    repo = maven_repo_factory()
+    distro = maven_distribution_factory(repository=repo.pulp_href)
+    base_url = distribution_base_url(distro.base_url)
+    uid = _uid()
+
+    content_hrefs = []
+    for version in ["1.2.0", "1.9.0", "1.10.0"]:
+        artifact = random_artifact_factory(size=64)
+        content = maven_artifact_api_client.upload(
+            artifact=artifact.pulp_href,
+            relative_path=f"com/{uid}/sortlib/{version}/sortlib-{version}.jar",
+        )
+        content_hrefs.append(content.pulp_href)
+
+    monitor_task(
+        maven_repo_api_client.modify(repo.pulp_href, {"add_content_units": content_hrefs}).task
+    )
+
+    metadata_url = urljoin(base_url, f"com/{uid}/sortlib/maven-metadata.xml")
+    downloaded = download_file(metadata_url)
+    assert downloaded.response_obj.status == 200
+
+    versioning = ElementTree.fromstring(downloaded.body).find("versioning")
+    assert versioning.findtext("latest") == "1.10.0"
+    assert versioning.findtext("release") == "1.10.0"
+    # Maven expects <versions> in ascending order.
+    versions = [v.text for v in versioning.findall("versions/version")]
+    assert versions == ["1.2.0", "1.9.0", "1.10.0"]
+
+
+@pytest.mark.parallel
 def test_metadata_checksums_match_xml(
     maven_repo_factory,
     maven_distribution_factory,

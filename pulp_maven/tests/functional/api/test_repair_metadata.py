@@ -113,6 +113,30 @@ def test_repair_metadata_restores_missing_metadata(
 
 
 @pytest.mark.parallel
+def test_repair_metadata_orders_versions_numerically(
+    populated_repo,
+    maven_repo_api_client,
+    monitor_task,
+):
+    """repair_metadata orders versions numerically, not lexicographically."""
+    repo, base_url, uid = populated_repo([("com", "repairsort", ["1.2.0", "1.9.0", "1.10.0"])])
+
+    response = maven_repo_api_client.repair_metadata(repo.pulp_href)
+    monitor_task(response.task)
+
+    metadata_url = urljoin(base_url, f"com/{uid}/repairsort/maven-metadata.xml")
+    downloaded = download_file(metadata_url)
+    assert downloaded.response_obj.status == 200
+
+    versioning = ElementTree.fromstring(downloaded.body).find("versioning")
+    assert versioning.findtext("latest") == "1.10.0"
+    assert versioning.findtext("release") == "1.10.0"
+    # Maven expects <versions> in ascending order.
+    versions = [v.text for v in versioning.findall("versions/version")]
+    assert versions == ["1.2.0", "1.9.0", "1.10.0"]
+
+
+@pytest.mark.parallel
 def test_repair_metadata_fixes_stale_metadata(
     maven_repo_factory,
     maven_distribution_factory,

@@ -1,10 +1,12 @@
-"""Rebuild-suffix helpers and catalog query parsing (no Django models).
+"""Version ordering, rebuild-suffix helpers and catalog query parsing (no Django models).
 
 CI unit tests use ``pytest -p no:pulpcore``. Import this module, not ``catalog``:
 ``catalog`` pulls in Django models and fails collection with AppRegistryNotReady.
 """
 
 import re
+from functools import cmp_to_key
+from itertools import zip_longest
 
 # Trailing last-segment ".letters-..." is a rebuild/release qualifier (not hard-coded to "rhlw").
 # 5.3.17.rhlw-00001 and 5.3.17.rhlw-00001-n0001 both strip to 5.3.17.
@@ -45,6 +47,164 @@ def version_sort_key(version):
         else:
             key.append((1, token))
     return tuple(key)
+
+
+# Maven version order, ported from org.apache.maven.artifact.versioning.ComparableVersion
+# (maven-artifact 3.10.2), which implements
+# https://maven.apache.org/pom.html#version-order-specification. Comparison is case
+# insensitive. The spec lists "_" as a separator, but ComparableVersion treats it as a
+# letter (1_0 > 1); this port follows ComparableVersion, as Maven itself does.
+# A parsed version is a list whose items are ints (numbers),
+# strs (qualifiers, already lowercased and de-aliased) or nested lists (the part after a
+# "-" or a digit/letter transition).
+_QUALIFIER_ORDER = ("alpha", "beta", "milestone", "rc", "snapshot", "", "sp")
+_QUALIFIER_ALIASES = {"ga": "", "final": "", "release": "", "cr": "rc"}
+_SHORT_QUALIFIERS = {"a": "alpha", "b": "beta", "m": "milestone"}
+# Rank of "no qualifier" (a release): lower ranks are older, higher ranks newer.
+_RELEASE_RANK = str(_QUALIFIER_ORDER.index(""))
+
+
+def _qualifier(value, followed_by_digit):
+    if followed_by_digit and len(value) == 1:
+        # a1 = alpha-1, b1 = beta-1, m1 = milestone-1
+        value = _SHORT_QUALIFIERS.get(value, value)
+    return _QUALIFIER_ALIASES.get(value, value)
+
+
+def _qualifier_rank(qualifier):
+    """Return a string rank: known qualifiers in their order, then unknown ones in
+    lexical order. Ranks compare as strings, as in ComparableVersion."""
+    if qualifier in _QUALIFIER_ORDER:
+        return str(_QUALIFIER_ORDER.index(qualifier))
+    return f"{len(_QUALIFIER_ORDER)}-{qualifier}"
+
+
+def _is_null(item):
+    if isinstance(item, list):
+        return not item
+    if isinstance(item, str):
+        return _qualifier_rank(item) == _RELEASE_RANK
+    return item == 0
+
+
+def _sign(left, right):
+    return (left > right) - (left < right)
+
+
+def _compare_items(left, right):
+    """Compare two parsed items; ``right`` is None when the other version has no item here."""
+    if isinstance(left, int):
+        if right is None:
+            return 0 if left == 0 else 1  # 1.0 == 1, 1.1 > 1
+        if isinstance(right, int):
+            return _sign(left, right)
+        return 1  # 1.1 > 1-sp, 1.1 > 1-1
+    if isinstance(left, str):
+        if right is None:
+            return _sign(_qualifier_rank(left), _RELEASE_RANK)  # 1-rc < 1 < 1-sp
+        if isinstance(right, str):
+            return _sign(_qualifier_rank(left), _qualifier_rank(right))
+        return -1  # 1.any < 1.1, 1.any < 1-1
+    if right is None:
+        for item in left:
+            result = _compare_items(item, None)
+            if result:
+                return result
+        return 0
+    if isinstance(right, int):
+        return -1  # 1-1 < 1.0.x
+    if isinstance(right, str):
+        return 1  # 1-1 > 1-sp
+    for left_item, right_item in zip_longest(left, right):
+        if left_item is None:
+            result = 0 if right_item is None else -_compare_items(right_item, left_item)
+        else:
+            result = _compare_items(left_item, right_item)
+        if result:
+            return result
+    return 0
+
+
+def _parse_item(is_digit, token):
+    return int(token) if is_digit else _qualifier(token, False)
+
+
+def _normalize(items):
+    """Remove trailing null items (0, release qualifiers, empty lists)."""
+    for index in range(len(items) - 1, -1, -1):
+        if _is_null(items[index]):
+            del items[index]
+        elif not isinstance(items[index], list):
+            break
+
+
+def _parse_maven_version(version):
+    version = version.lower()
+    items = current = []
+    stack = [current]
+
+    def open_sublist():
+        nonlocal current
+        sublist = []
+        current.append(sublist)
+        current = sublist
+        stack.append(sublist)
+
+    is_digit = False
+    start = 0
+    for index, char in enumerate(version):
+        if char in ".-":
+            current.append(0 if index == start else _parse_item(is_digit, version[start:index]))
+            start = index + 1
+            if char == "-":
+                open_sublist()
+        elif char.isdecimal():
+            if not is_digit and index > start:
+                # 1.0.0.X1 < 1.0.0-X2: treat .X as -X for any string qualifier X
+                if current:
+                    open_sublist()
+                current.append(_qualifier(version[start:index], True))
+                start = index
+                open_sublist()
+            is_digit = True
+        else:
+            if is_digit and index > start:
+                current.append(_parse_item(True, version[start:index]))
+                start = index
+                open_sublist()
+            is_digit = False
+
+    if len(version) > start:
+        if not is_digit and current:
+            open_sublist()
+        current.append(_parse_item(is_digit, version[start:]))
+
+    while stack:
+        _normalize(stack.pop())
+    return items
+
+
+_MavenVersionKey = cmp_to_key(_compare_items)
+
+
+def maven_version_key(version):
+    """Sort key that orders versions as Maven does (``ComparableVersion``).
+
+    Numbers compare as integers, qualifiers follow
+    ``alpha < beta < milestone < rc < snapshot < (release) < sp < unknown``, and
+    ``1.0.0`` equals ``1``. So ``1.9 < 1.10`` and ``2.0-rc1 < 2.0``.
+    """
+    return _MavenVersionKey(_parse_maven_version(version or ""))
+
+
+def sort_maven_versions(versions):
+    """Return ``versions`` in ascending Maven order.
+
+    Maven sees some distinct strings as equal (``1.0`` and ``1.0.0``). The string itself
+    breaks those ties, so the result does not depend on the input order (set iteration
+    order changes between processes).
+    """
+    return sorted(versions, key=lambda version: (maven_version_key(version), version))
 
 
 def parse_package_search(search):

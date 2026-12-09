@@ -38,6 +38,7 @@ from pulp_maven.app.models import (
 )
 from pulp_maven.app.util import PulpListingParser
 from pulp_maven.app.version_utils import bulk_create_content, present_in
+from pulp_maven.app.versions import sort_maven_versions
 
 log = logging.getLogger(__name__)
 
@@ -327,7 +328,7 @@ def repair_metadata(repository_pk):
     try:
         with repository.new_version() as new_version:
             entries = [
-                _metadata_entry(group_id, artifact_id, sorted(version_set))
+                _metadata_entry(group_id, artifact_id, version_set)
                 for (group_id, artifact_id), version_set in all_pairs.items()
                 if version_set
             ]
@@ -565,7 +566,11 @@ def _version_level_metadata_entry(group_id, artifact_id, version, filenames):
 
 
 def _build_maven_metadata_xml(group_id, artifact_id, versions):
-    """Build a maven-metadata.xml listing all versions for an artifact."""
+    """Build a maven-metadata.xml listing all versions for an artifact.
+
+    Versions are listed in Maven order, so <latest> and <release> are the newest ones.
+    """
+    versions = sort_maven_versions(versions)
     root = Element("metadata")
     SubElement(root, "groupId").text = group_id
     SubElement(root, "artifactId").text = artifact_id
