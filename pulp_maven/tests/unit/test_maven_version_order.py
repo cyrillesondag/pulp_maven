@@ -1,10 +1,10 @@
 """Maven version order, checked against cases from Maven's own ComparableVersionTest."""
 
-from itertools import combinations
+from itertools import combinations, permutations
 
 import pytest
 
-from pulp_maven.app.versions import maven_version_key
+from pulp_maven.app.versions import maven_version_key, sort_maven_versions
 
 # Each list is in ascending order (ComparableVersionTest, maven-artifact 3.10.2).
 VERSIONS_QUALIFIER = [
@@ -156,3 +156,22 @@ def test_maven_version_key_sorts_metadata_versions():
 def test_maven_version_key_empty_and_none():
     assert maven_version_key("") == maven_version_key(None)
     assert maven_version_key("") < maven_version_key("0.1")
+
+
+def test_sort_maven_versions_orders_versions():
+    versions = {"1.10.0", "2.0-RC1", "1.2.0", "2.0", "1.9.0", "2.0-SNAPSHOT"}
+    assert sort_maven_versions(versions) == [
+        "1.2.0",
+        "1.9.0",
+        "1.10.0",
+        "2.0-RC1",
+        "2.0-SNAPSHOT",
+        "2.0",
+    ]
+
+
+def test_sort_maven_versions_does_not_depend_on_input_order():
+    # 1.0, 1.0.0 and 1.0.Final are equal for Maven; the string breaks the tie.
+    expected = ["0.9", "1.0", "1.0.0", "1.0.Final", "1.1"]
+    for versions in permutations(expected):
+        assert sort_maven_versions(versions) == expected

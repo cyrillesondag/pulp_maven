@@ -38,7 +38,7 @@ from pulp_maven.app.models import (
 )
 from pulp_maven.app.util import PulpListingParser
 from pulp_maven.app.version_utils import bulk_create_content, present_in
-from pulp_maven.app.versions import maven_version_key
+from pulp_maven.app.versions import sort_maven_versions
 
 log = logging.getLogger(__name__)
 
@@ -569,9 +569,8 @@ def _build_maven_metadata_xml(group_id, artifact_id, versions):
     """Build a maven-metadata.xml listing all versions for an artifact.
 
     Versions are listed in Maven order, so <latest> and <release> are the newest ones.
-    The lexical pre-sort keeps the output stable when Maven sees two versions as equal.
     """
-    versions = sorted(sorted(versions), key=maven_version_key)
+    versions = sort_maven_versions(versions)
     root = Element("metadata")
     SubElement(root, "groupId").text = group_id
     SubElement(root, "artifactId").text = artifact_id

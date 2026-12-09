@@ -50,7 +50,11 @@ def version_sort_key(version):
 
 
 # Maven version order, ported from org.apache.maven.artifact.versioning.ComparableVersion
-# (maven-artifact 3.10.2). A parsed version is a list whose items are ints (numbers),
+# (maven-artifact 3.10.2), which implements
+# https://maven.apache.org/pom.html#version-order-specification. Comparison is case
+# insensitive. The spec lists "_" as a separator, but ComparableVersion treats it as a
+# letter (1_0 > 1); this port follows ComparableVersion, as Maven itself does.
+# A parsed version is a list whose items are ints (numbers),
 # strs (qualifiers, already lowercased and de-aliased) or nested lists (the part after a
 # "-" or a digit/letter transition).
 _QUALIFIERS = ("alpha", "beta", "milestone", "rc", "snapshot", "", "sp")
@@ -189,6 +193,16 @@ def maven_version_key(version):
     ``1.0.0`` equals ``1``. So ``1.9 < 1.10`` and ``2.0-rc1 < 2.0``.
     """
     return _MavenVersionKey(_parse_maven_version(version or ""))
+
+
+def sort_maven_versions(versions):
+    """Return ``versions`` in ascending Maven order.
+
+    Maven sees some distinct strings as equal (``1.0`` and ``1.0.0``). The string itself
+    breaks those ties, so the result does not depend on the input order (set iteration
+    order changes between processes).
+    """
+    return sorted(versions, key=lambda version: (maven_version_key(version), version))
 
 
 def parse_package_search(search):
